@@ -5531,6 +5531,30 @@ def test_a_second_panel_is_added_given_a_theme_and_taken_out_again(app_url, isol
         expect(card.locator("[data-more-panel]")).to_have_count(0)
 
 
+def test_picture_output_belongs_to_each_panel(app_url, isolated_home):
+    choose_theme(isolated_home)
+    with (isolated_home / "config.toml").open("a", encoding="utf-8") as config:
+        config.write('\n[[panels]]\ntheme = "lumen"\n[[panels]]\ntheme = "arena"\n')
+    before = settings_config()
+    with browser_page(app_url, "settings/panels") as page:
+        third = page.locator("[data-more-panel='1']")
+        driver = third.get_by_label("Where the pictures go")
+        output = third.get_by_label("Picture file")
+        expect(driver).to_have_value("turzx")
+        expect(output).to_have_value("libre-panel-frame-3.png")
+        driver.select_option("virtual")
+        waits_for(page, lambda: settings_config().panels[1].device.driver == "virtual")
+        output.fill("third.png")
+        output.press("Enter")
+        waits_for(page, lambda: settings_config().panels[1].device.output == "third.png")
+        page.reload()
+        expect(driver).to_have_value("virtual")
+        expect(output).to_have_value("third.png")
+        after = settings_config()
+        assert after.device == before.device
+        assert after.panels[0] == before.panels[0]
+
+
 def test_a_swap_asks_for_panel_1_s_theme_where_the_start_could_not_say_it(app_url, isolated_home):
     """Settings → Panels: the app's start could not load the panel's pages (or not yet), and
     Swap with panel 1 still swaps: it asks for panel 1's theme itself, instead of doing
