@@ -1053,6 +1053,8 @@ function MoreSettings({ n, panel, video, models, themes, companion, chosen, onBr
       <${TurnChoice} value=${panel.rotate} onChange=${(rotate) => onChange({ rotate })} />
     <//>
     ${video?.usb ? html`<${MoreVideo} panel=${panel} video=${video} onChange=${onChange} />` : null}
+    <${PictureOutput} device=${panel} placeholder=${`libre-panel-frame-${n + 2}.png`}
+      onDriver=${(driver) => onChange({ driver })} onOutput=${(output) => onChange({ output })} />
     <${SettingRow} title=${t("Port of a serial panel")}>
       <${CommitField} label=${t("Port of a serial panel")} value=${panel.port || ""} placeholder="COM6, /dev/ttyACM1" mono
         onCommit=${(port) => onChange({ port })} />
@@ -1068,6 +1070,24 @@ const driverName = (name) =>
     turzx: t("Always the panel"),
     virtual: t("Never the panel (a file only)"),
   })[name] || name;
+
+function PictureOutput({ device, placeholder, onDriver, onOutput }) {
+  const catalog = useCatalog();
+  if (!catalog) return null;
+  return html`
+    <${SettingRow} title=${t("Where the pictures go")} hint=${t("Automatic: to the panel when one is connected, else to the picture file below.")}>
+      <${Select}
+        label=${t("Where the pictures go")}
+        value=${device.driver}
+        options=${catalog.drivers.map((name) => ({ value: name, label: driverName(name) }))}
+        onChange=${onDriver}
+      />
+    <//>
+    <${SettingRow} title=${t("Picture file")} hint=${t("Where the pictures go when no panel is used. A short name is in the settings folder.")}>
+      <${CommitField} label=${t("Picture file")} value=${device.output} placeholder=${placeholder} mono onCommit=${onOutput} />
+    <//>
+  `;
+}
 
 /**
  * How a TURZX USB panel takes its pictures without smooth motion (device.still): as PNG, the
@@ -1114,17 +1134,9 @@ function AdvancedCard() {
     title=${t("Advanced")}
     hint=${t("For special cases: where the pictures go, the standby clip's name, the port of a serial panel, the video program.")}
   >
-    <${SettingRow} title=${t("Where the pictures go")} hint=${t("Automatic: to the panel when one is connected, else to the picture file below.")}>
-      <${Select}
-        label=${t("Where the pictures go")}
-        value=${config.device.driver}
-        options=${catalog.drivers.map((name) => ({ value: name, label: driverName(name) }))}
-        onChange=${(value) => change({ "device.driver": value })}
-      />
-    <//>
-    <${SettingRow} title=${t("Picture file")} hint=${t("Where the pictures go when no panel is used. A short name is in the settings folder.")}>
-      ${text("device.output", t("Picture file"), "libre-panel-frame.png")}
-    <//>
+    <${PictureOutput} device=${config.device} placeholder="libre-panel-frame.png"
+      onDriver=${(driver) => change({ "device.driver": driver })}
+      onOutput=${(output) => change({ "device.output": output })} />
     ${turzx ? html`<${StillsRow} still=${config.device.still} />` : null}
     ${clip
       ? html`<${SettingRow} title=${t("Name of the standby clip")} hint=${t("The clip your panel plays by itself when the PC starts, as its own app names it. Smooth motion needs it.")}>
