@@ -693,6 +693,24 @@ class LightRing(WidgetType):
 - A theme that uses a widget type or screen that is not installed still
   loads: those parts are not drawn, the editor warns, and saving keeps them.
 
+### Widgets independent of sensor data
+
+This fork accepts an optional list in a folder plugin's `plugin.toml`. Only use it for
+widgets whose `key` and `draw` depend entirely on the widget settings, local state or
+frame timing, such as a touch button. The manifest must name the plugin's own widget
+types. Omit the option for all other widgets.
+
+```toml
+[render]
+independent-widgets = ["example.button"]
+```
+
+The app still runs the widget on each draw. It skips constructing and transferring
+sensor snapshots and service images for that request. The host can reuse the previous
+snapshot or supply an empty one. These widgets must ignore snapshot readings, history,
+timestamps and images. Other widgets and screens still receive their normal data.
+Older API 1 hosts ignore this optional setting.
+
 ## Toasts
 
 `host.notify` shows a short message on the panel. Two looks are built in:

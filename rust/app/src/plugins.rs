@@ -1588,6 +1588,43 @@ fn rgb_or_rgba(frame: &lp_pixels::Image) -> Option<Vec<u8>> {
     }
 }
 
+/// Only a loaded folder plugin can opt its own widgets out of the sensor snapshot.
+/// Read each manifest once when opening the drawing, never in the frame loop.
+fn independent_widgets(parts: &[Dict]) -> std::collections::HashSet<String> {
+    use lp_py::toml::{loads, Toml};
+    let mut selected = std::collections::HashSet::new();
+    let mut manifests = HashMap::new();
+    for part in parts {
+        if text(part, "kind") != "widgets" {
+            continue;
+        }
+        let source = text(part, "source");
+        let Some(folder) = source.strip_prefix("folder ") else {
+            continue;
+        };
+        let declared = manifests.entry(folder.to_owned()).or_insert_with(|| {
+            let raw = std::fs::read_to_string(Path::new(folder).join(PLUGIN_FILENAME)).ok()?;
+            let manifest = loads(&raw).ok()?;
+            let Toml::Table(render) = manifest.get("render")? else {
+                return None;
+            };
+            let Toml::Array(names) = render.get("independent-widgets")? else {
+                return None;
+            };
+            Some(names.clone())
+        });
+        let name = text(part, "name");
+        if declared.as_ref().is_some_and(|names| {
+            names
+                .iter()
+                .any(|item| matches!(item, Toml::Str(s) if s == &name))
+        }) {
+            selected.insert(name);
+        }
+    }
+    selected
+}
+
 /// What the installed plugins draw for a renderer (lp_render::Plugins): their widget types and
 /// the theme's screen, drawn by the plugin host (plugins/drawing.py) for the theme as this app
 /// has it, their pieces handed back; their transitions and toast styles, with the theme's
@@ -1602,6 +1639,7 @@ pub struct PluginDrawing {
     opening: Dict,
     /// whether the theme has a plugin's screen or one of its widget types
     draws: bool,
+    independent: std::collections::HashSet<String>,
     /// the snapshot sent last (a frame's widgets share one: sent once)
     snapshot: std::cell::RefCell<Value>,
     /// the pictures sent, by key: the mark of their pixels
@@ -1661,6 +1699,7 @@ impl PluginDrawing {
         fields.insert("preview".into(), Value::Bool(renderer.options.preview));
         fields.insert("animate".into(), Value::Bool(renderer.options.animate));
         let mut drawing = PluginDrawing {
+            independent: independent_widgets(&host.parts()),
             host,
             drawing: std::cell::RefCell::new(None),
             opening: fields,
@@ -1720,7 +1759,7 @@ impl PluginDrawing {
     /// last, the pictures not sent before (their pixels in the blob that goes with it).
     fn frame_fields(
         &self,
-        snapshot: &lp_render::Snapshot,
+        snapshot: Option<&lp_render::Snapshot>,
         frame: &lp_render::plugin::Frame,
     ) -> Result<(Dict, Vec<u8>), String> {
         let mut fields = Dict::default();
@@ -1735,6 +1774,13 @@ impl PluginDrawing {
             Value::List(vec![Value::Float(at), Value::Float(interval)]),
         );
         fields.insert("frame".into(), Value::Dict(timing));
+        // Independent widgets still get timing, visibility checks and their normal
+        // draw calls. Reuse the host's snapshot (initially empty) without disturbing
+        // the last sensor data or image marks for other parts of a mixed theme.
+        let Some(snapshot) = snapshot else {
+            fields.insert("snapshot".into(), Value::from("same"));
+            return Ok((fields, Vec::new()));
+        };
         let told = snapshot_dict(snapshot);
         let mut last = self.snapshot.borrow_mut();
         if *last == told {
@@ -2243,7 +2289,9 @@ impl lp_render::Plugins for PluginDrawing {
         snapshot: &lp_render::Snapshot,
         frame: &lp_render::plugin::Frame,
     ) -> Result<lp_render::plugin::Drawing<std::rc::Rc<lp_render::Piece>>, String> {
-        let (mut fields, blob) = self.frame_fields(snapshot, frame)?;
+        let kind = lp_render::widget::text(widget, "type");
+        let data = (!self.independent.contains(kind)).then_some(snapshot);
+        let (mut fields, blob) = self.frame_fields(data, frame)?;
         fields.insert("widget".into(), Value::Dict(widget.clone()));
         let (answer, data) = self.ask("draw.widget", fields, &blob)?;
         let id = lp_render::widget::text(widget, "id").to_string();
@@ -2271,7 +2319,7 @@ impl lp_render::Plugins for PluginDrawing {
         snapshot: &lp_render::Snapshot,
         frame: &lp_render::plugin::Frame,
     ) -> Result<lp_render::plugin::Drawing<std::rc::Rc<lp_pixels::Image>>, String> {
-        let (fields, blob) = self.frame_fields(snapshot, frame)?;
+        let (fields, blob) = self.frame_fields(Some(snapshot), frame)?;
         let (answer, data) = self.ask("draw.screen", fields, &blob)?;
         let made = if matches!(field(&answer, "same"), Value::Bool(true)) {
             self.screen.borrow().clone()
@@ -2518,6 +2566,37 @@ pub fn page_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sensor_opt_out_is_scoped_to_the_declaring_plugin() {
+        let dir = folder("independent");
+        let part = |name: &str, source: &str| {
+            let mut item = Dict::default();
+            item.insert("kind".into(), Value::from("widgets"));
+            item.insert("name".into(), Value::from(name));
+            item.insert("source".into(), Value::from(source));
+            item
+        };
+        let source = format!("folder {}", dir.display());
+        let parts = [
+            part("test.button", &source),
+            part("test.chart", &source),
+            part("other.chart", "another package"),
+        ];
+        assert!(independent_widgets(&parts).is_empty());
+        let path = dir.join(PLUGIN_FILENAME);
+        std::fs::write(
+            &path,
+            "[render]\nindependent-widgets = ['test.button', 'other.chart']\n",
+        )
+        .unwrap();
+        assert_eq!(
+            independent_widgets(&parts),
+            ["test.button".to_string()].into_iter().collect()
+        );
+        std::fs::write(&path, "not TOML").unwrap();
+        assert!(independent_widgets(&parts).is_empty());
+    }
 
     /// A folder for a test, empty.
     fn folder(name: &str) -> PathBuf {
